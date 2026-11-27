@@ -14,34 +14,61 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
       - name: Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
       - name: Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-      - name: Install Android SDK 35
+
+      - name: Use preinstalled Android SDK 35
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+
+          if [ -f "$SDK/platforms/android-35/android.jar" ] && [ -x "$SDK/build-tools/35.0.0/aapt2" ]; then
+            echo "Android SDK 35 already installed"
+            exit 0
+          fi
+
+          MANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$MANAGER" ]; then
+            MANAGER=$(find "$SDK/cmdline-tools" -path '*/bin/sdkmanager' -type f -print -quit)
+          fi
+
+          test -x "$MANAGER" || { echo "::error::sdkmanager not found in $SDK"; exit 1; }
+          echo "$(dirname "$MANAGER")" >> "$GITHUB_PATH"
+
+          set +o pipefail
+          yes | "$MANAGER" --sdk_root="$SDK" --licenses >/dev/null
+          set -o pipefail
+
+          "$MANAGER" --sdk_root="$SDK" "platforms;android-35" "build-tools;35.0.0"
+          test -f "$SDK/platforms/android-35/android.jar"
+          test -x "$SDK/build-tools/35.0.0/aapt2"
+
       - name: Unpack one-upload ZIP
         shell: bash
         run: |
           set -euo pipefail
           ZIP="GoogleTV-Remote-Hub-Fold6-V9-Seekbar-OneUpload.zip"
-          test -f "$ZIP" || { echo "::error::Upload $ZIP into the repository root"; exit 1; }
+          test -f "$ZIP"
           unzip -tq "$ZIP"
           mkdir -p "$RUNNER_TEMP/fold6"
           unzip -q "$ZIP" -d "$RUNNER_TEMP/fold6"
           SETTINGS=$(find "$RUNNER_TEMP/fold6" -type f -name settings.gradle -print -quit)
           test -n "$SETTINGS"
           echo "PROJECT_DIR=$(dirname "$SETTINGS")" >> "$GITHUB_ENV"
+
       - name: Test original and phone geometry
         shell: bash
         run: |
@@ -51,13 +78,15 @@ jobs:
           javac -d "$RUNNER_TEMP/geometry-test" app/src/main/java/com/cecbridge/remotev2/RoundPanelGeometry.java app/src/main/java/com/cecbridge/remotev2/PhonePanelGeometry.java tests/GeometryTest.java tests/PhoneGeometryTest.java
           java -cp "$RUNNER_TEMP/geometry-test" com.cecbridge.remotev2.GeometryTest
           java -cp "$RUNNER_TEMP/geometry-test" com.cecbridge.remotev2.PhoneGeometryTest
-      - name: Build Android phone APK
+
+      - name: Build Android APK
         shell: bash
         run: |
           set -euo pipefail
           gradle -p "$PROJECT_DIR" --no-daemon :app:assembleDebug :tvbridge:assembleDebug --stacktrace
           cp "$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk" "$GITHUB_WORKSPACE/fold6-phone-debug.apk"
           cp "$PROJECT_DIR/tvbridge/build/outputs/apk/debug/tvbridge-debug.apk" "$GITHUB_WORKSPACE/tv-seek-bridge-debug.apk"
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
